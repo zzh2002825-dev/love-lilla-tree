@@ -166,8 +166,12 @@
                 <button data-mode="TREE" aria-pressed="true">圣诞树</button>
                 <button data-mode="SCATTER" aria-pressed="false">散开</button>
                 <button data-mode="FOCUS" aria-pressed="false">照片</button>
+                <button id="next-photo">下一张</button>
+                <button id="music-toggle">选择音乐</button>
                 <button id="camera-toggle" aria-pressed="false">开启手势</button>
             </div>
+            <input type="file" id="music-input" accept="audio/*" hidden>
+            <audio id="music" loop preload="metadata"></audio>
             <div id="status" role="status"></div>
         </div>
     </div>
@@ -577,21 +581,28 @@
             
             photoMeshGroup.add(group);
             particleSystem.push(new Particle(group, 'PHOTO', false));
+            return group;
         }
         
         function handleImageUpload(e) {
-            const files = e.target.files;
+            const files = Array.from(e.target.files);
             if (!files.length) return;
-            Array.from(files).forEach(f => {
-                const reader = new FileReader();
-                reader.onload = (ev) => {
-                    new THREE.TextureLoader().load(ev.target.result, (t) => {
-                        t.colorSpace = THREE.SRGBColorSpace;
-                        addPhotoToScene(t);
-                    });
-                };
-                reader.readAsDataURL(f);
+            files.forEach(file => {
+                const url = URL.createObjectURL(file);
+                new THREE.TextureLoader().load(url, texture => {
+                    URL.revokeObjectURL(url);
+                    texture.colorSpace = THREE.SRGBColorSpace;
+                    STATE.focusTarget = addPhotoToScene(texture);
+                    STATE.focusIndex = particleSystem.filter(p => p.type === 'PHOTO').length - 1;
+                    STATE.mode = 'FOCUS';
+                    lastHandMoveTime = performance.now();
+                    document.getElementById('status').textContent = '照片已添加';
+                }, undefined, () => {
+                    URL.revokeObjectURL(url);
+                    document.getElementById('status').textContent = '图片无法读取，请使用 JPG 或 PNG。';
+                });
             });
+            e.target.value = '';
         }
 
         async function initMediaPipe() {
@@ -825,7 +836,7 @@
                     }
                 }
 
-                if (nowTime - lastHandMoveTime > INACTIVITY_EXIT_MS) {
+                if (STATE.hand.detected && nowTime - lastHandMoveTime > INACTIVITY_EXIT_MS) {
                     STATE.mode = 'SCATTER';
                     STATE.focusTarget = null;
                     gestureFocusFrames = gestureScatterFrames = gestureTreeFrames = 0;
@@ -839,11 +850,39 @@
                 button.onclick = () => {
                     STATE.mode = button.dataset.mode;
                     const photos = particleSystem.filter(p => p.type === 'PHOTO');
-                    STATE.focusTarget = STATE.mode === 'FOCUS' ? photos[0]?.mesh : null;
-                    STATE.focusIndex = 0;
+                    if (STATE.mode === 'FOCUS' && photos.length) {
+                        STATE.focusIndex = Math.max(0, Math.min(STATE.focusIndex, photos.length - 1));
+                        STATE.focusTarget = photos[STATE.focusIndex].mesh;
+                    } else STATE.focusTarget = null;
                     lastHandMoveTime = performance.now();
                 };
             });
+            document.getElementById('next-photo').onclick = () => {
+                const photos = particleSystem.filter(p => p.type === 'PHOTO');
+                if (!photos.length) return;
+                STATE.focusIndex = (Math.max(STATE.focusIndex, -1) + 1) % photos.length;
+                STATE.focusTarget = photos[STATE.focusIndex].mesh;
+                STATE.mode = 'FOCUS';
+                lastHandMoveTime = performance.now();
+            };
+            const music = document.getElementById('music');
+            const musicInput = document.getElementById('music-input');
+            const musicButton = document.getElementById('music-toggle');
+            let musicUrl;
+            musicButton.onclick = () => {
+                if (!music.src) return musicInput.click();
+                if (music.paused) music.play().catch(() => { document.getElementById('status').textContent = '无法播放音频'; });
+                else music.pause();
+            };
+            musicInput.onchange = () => {
+                if (!musicInput.files.length) return;
+                if (musicUrl) URL.revokeObjectURL(musicUrl);
+                musicUrl = URL.createObjectURL(musicInput.files[0]);
+                music.src = musicUrl;
+                music.play().catch(() => { document.getElementById('status').textContent = '请点击播放音乐'; });
+            };
+            music.onplay = () => { musicButton.textContent = '暂停音乐'; };
+            music.onpause = () => { musicButton.textContent = music.src ? '播放音乐' : '选择音乐'; };
             document.getElementById('camera-toggle').onclick = async function () {
                 if (cameraStream) {
                     cameraStream.getTracks().forEach(track => track.stop());
