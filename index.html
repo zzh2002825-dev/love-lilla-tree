@@ -124,6 +124,22 @@
         .controls button { color: #fceea7; background: #14251f; border: 1px solid #687b64; padding: 9px 14px; border-radius: 4px; cursor: pointer; }
         .controls button[aria-pressed="true"] { background: #365746; }
         #status { color: #ddd; font: 13px Arial, sans-serif; }
+
+        /* 微信 / iOS 自动播放受限时的手势提示 */
+        #music-hint {
+            position: fixed; left: 50%; bottom: calc(76px + env(safe-area-inset-bottom, 0px));
+            transform: translateX(-50%) translateY(6px);
+            z-index: 150; max-width: calc(100vw - 40px);
+            padding: 9px 16px; border-radius: 999px;
+            background: rgba(12, 22, 18, 0.9); border: 1px solid rgba(212, 175, 55, 0.5);
+            color: #fceea7; font: 13px/1.4 Arial, sans-serif;
+            text-align: center; white-space: nowrap;
+            box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45);
+            opacity: 0; pointer-events: none;
+            transition: opacity 0.3s ease, transform 0.3s ease;
+        }
+        #music-hint.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
         #webcam-wrapper[hidden] { display: none; }
         @media (max-width: 600px) {
             h1 { font-size: 32px; }
@@ -131,6 +147,7 @@
             #canvas-container { height: 100dvh; }
             .controls { bottom: env(safe-area-inset-bottom, 0px); gap: 6px; padding: 12px 8px; }
             .controls button { min-height: 44px; padding: 9px 12px; touch-action: manipulation; }
+            #music-hint { bottom: calc(118px + env(safe-area-inset-bottom, 0px)); font-size: 12px; padding: 8px 14px; }
             #webcam-wrapper { bottom: 80px; right: 12px; width: 100px; height: 75px; }
         }
     </style>
@@ -167,14 +184,173 @@
                 <button data-mode="SCATTER" aria-pressed="false">散开</button>
                 <button data-mode="FOCUS" aria-pressed="false">照片</button>
                 <button id="next-photo">下一张</button>
-                <button id="music-toggle">选择音乐</button>
-                <button id="camera-toggle" aria-pressed="false">开启手势</button>
+                <button id="music-toggle" type="button" aria-label="播放或暂停背景音乐">播放音乐</button>
+                <button id="music-pick" type="button">换音乐</button>
+                <button id="camera-toggle" type="button" aria-pressed="false">开启手势</button>
             </div>
             <input type="file" id="music-input" accept="audio/*" hidden>
-            <audio id="music" loop preload="metadata"></audio>
+            <audio id="music" loop preload="auto" playsinline src="./assets/music.mp3?v=3"></audio>
             <div id="status" role="status"></div>
         </div>
     </div>
+
+    <div id="music-hint" role="status" aria-live="polite">轻触屏幕，开启音乐 ♪</div>
+
+    <script>
+        (() => {
+            const audio = document.getElementById('music');
+            const hint = document.getElementById('music-hint');
+            const toggle = document.getElementById('music-toggle');
+            const pick = document.getElementById('music-pick');
+            const input = document.getElementById('music-input');
+            const isWeChat = /MicroMessenger/i.test(navigator.userAgent);
+            let customUrl = '';
+            let userPaused = false;
+            let hintTimer = 0;
+            let lastUnlock = 0;
+
+            function showHint() {
+                hint.classList.add('show');
+                clearTimeout(hintTimer);
+                hintTimer = setTimeout(() => hint.classList.remove('show'), 12000);
+            }
+
+            function hideHint() {
+                clearTimeout(hintTimer);
+                hint.classList.remove('show');
+            }
+
+            function syncButton() {
+                toggle.textContent = audio.paused ? '播放音乐' : '暂停音乐';
+                toggle.setAttribute('aria-pressed', String(!audio.paused));
+            }
+
+            function play() {
+                userPaused = false;
+                if (!audio.paused) {
+                    hideHint();
+                    syncButton();
+                    return Promise.resolve(true);
+                }
+                let attempt;
+                try {
+                    attempt = audio.play();
+                } catch (error) {
+                    attempt = Promise.reject(error);
+                }
+                if (!attempt || typeof attempt.then !== 'function') {
+                    return Promise.resolve(!audio.paused);
+                }
+                return attempt.then(() => {
+                    hideHint();
+                    syncButton();
+                    return true;
+                }).catch(() => {
+                    if (!audio.paused) {
+                        hideHint();
+                        syncButton();
+                        return true;
+                    }
+                    showHint();
+                    syncButton();
+                    return false;
+                });
+            }
+
+            function pause() {
+                userPaused = true;
+                audio.pause();
+                hideHint();
+                syncButton();
+            }
+
+            function togglePlayback() {
+                if (audio.paused) play();
+                else pause();
+            }
+
+            function unlock() {
+                if (userPaused || !audio.paused) return;
+                const now = Date.now();
+                if (now - lastUnlock < 800) return;
+                lastUnlock = now;
+                play();
+                // 微信 iOS 常见兼容写法：在用户手势中调用一次 bridge，提高解锁成功率
+                if (isWeChat && window.WeixinJSBridge && typeof window.WeixinJSBridge.invoke === 'function') {
+                    try {
+                        window.WeixinJSBridge.invoke('getNetworkType', {}, () => {
+                            if (!userPaused && audio.paused) play();
+                        });
+                    } catch (error) { /* 忽略桥接失败，交给 play() 兜底 */ }
+                }
+            }
+
+            toggle.addEventListener('click', togglePlayback);
+            pick.addEventListener('click', () => input.click());
+
+            input.addEventListener('change', () => {
+                const file = input.files && input.files[0];
+                if (!file) return;
+                if (customUrl) URL.revokeObjectURL(customUrl);
+                customUrl = URL.createObjectURL(file);
+                audio.dataset.custom = 'true';
+                audio.src = customUrl;
+                audio.load();
+                play();
+            });
+
+            audio.addEventListener('play', () => {
+                hideHint();
+                syncButton();
+            });
+            audio.addEventListener('pause', syncButton);
+            audio.addEventListener('ended', () => {
+                if (userPaused) return;
+                audio.currentTime = 0;
+                play();
+            });
+
+            // 桌面浏览器 / 已允许自动播放的环境：立即尝试
+            syncButton();
+            play();
+
+            // 微信 Android：JS Bridge 就绪后通常可以自动播放
+            const onBridgeReady = () => {
+                if (!userPaused && audio.paused) play();
+            };
+            if (window.WeixinJSBridge) onBridgeReady();
+            else document.addEventListener('WeixinJSBridgeReady', onBridgeReady, false);
+
+            // 少数微信版本会错过 bridge 事件，短时轮询兜底
+            if (isWeChat && !window.WeixinJSBridge) {
+                let bridgeChecks = 0;
+                const bridgePoll = setInterval(() => {
+                    if (window.WeixinJSBridge) {
+                        clearInterval(bridgePoll);
+                        onBridgeReady();
+                    } else if (++bridgeChecks >= 20) {
+                        clearInterval(bridgePoll);
+                    }
+                }, 250);
+            }
+
+            // 微信 iOS / Safari：首次触摸、点击或按键后解锁播放
+            const onFirstGesture = (event) => {
+                if (userPaused || !audio.paused) return;
+                const target = event.target;
+                if (target && target.closest && target.closest('#music-toggle, #music-pick, #music-input')) return;
+                unlock();
+            };
+            ['pointerdown', 'touchstart', 'touchend', 'click', 'keydown'].forEach((name) => {
+                document.addEventListener(name, onFirstGesture, { capture: true, passive: true });
+            });
+
+            // 从微信后台回到页面时尝试续播
+            document.addEventListener('visibilitychange', () => {
+                if (!document.hidden && !userPaused && audio.paused) play();
+            });
+        })();
+    </script>
 
     <div id="webcam-wrapper" hidden>
         <video id="webcam" autoplay playsinline style="display:none;"></video>
@@ -865,24 +1041,6 @@
                 STATE.mode = 'FOCUS';
                 lastHandMoveTime = performance.now();
             };
-            const music = document.getElementById('music');
-            const musicInput = document.getElementById('music-input');
-            const musicButton = document.getElementById('music-toggle');
-            let musicUrl;
-            musicButton.onclick = () => {
-                if (!music.src) return musicInput.click();
-                if (music.paused) music.play().catch(() => { document.getElementById('status').textContent = '无法播放音频'; });
-                else music.pause();
-            };
-            musicInput.onchange = () => {
-                if (!musicInput.files.length) return;
-                if (musicUrl) URL.revokeObjectURL(musicUrl);
-                musicUrl = URL.createObjectURL(musicInput.files[0]);
-                music.src = musicUrl;
-                music.play().catch(() => { document.getElementById('status').textContent = '请点击播放音乐'; });
-            };
-            music.onplay = () => { musicButton.textContent = '暂停音乐'; };
-            music.onpause = () => { musicButton.textContent = music.src ? '播放音乐' : '选择音乐'; };
             document.getElementById('camera-toggle').onclick = async function () {
                 if (cameraStream) {
                     cameraStream.getTracks().forEach(track => track.stop());
