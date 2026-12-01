@@ -1,0 +1,10 @@
+{
+  "name": "love lilla",
+  "short_name": "love lilla",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#000000",
+  "theme_color": "#101a16",
+  "icons": [{ "src": "./assets/icon.png", "sizes": "512x512", "type": "image/png" }]
+}
